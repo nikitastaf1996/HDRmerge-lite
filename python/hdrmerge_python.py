@@ -20,12 +20,17 @@ import hdrmerge_core as core
 @dataclass
 class Frame:
     path: Path
-    pixels: np.ndarray
+    pixels: np.ndarray | None
     tags: dict
     black: np.ndarray
     white: float
+    image_shape: tuple[int, int]
     shift: tuple[int, int] = (0, 0)
     scale: float = 1.0
+
+    @property
+    def shape(self):
+        return self.image_shape
 
 
 def value(tags, code, default=None):
@@ -42,7 +47,7 @@ def rational_array(tag):
     return a.reshape(-1)
 
 
-def load(path):
+def load(path, *, metadata_only=False):
     path = Path(path)
     with tifffile.TiffFile(path) as tif:
         root = tif.pages[0]
@@ -85,26 +90,46 @@ def load(path):
         white = rational_array(tags[50717]) if 50717 in tags else np.array([])
         if len(white) != 1 or white[0] <= np.max(black):
             raise ValueError(f"{path}: missing or invalid white level")
-        pixels = p.asarray()
-        if pixels.ndim != 2 or pixels.dtype.kind != 'u' or pixels.dtype.itemsize > 2:
+        shape = tuple(p.shape)
+        dtype = p.dtype
+        if len(shape) != 2 or dtype.kind != 'u' or dtype.itemsize > 2:
             raise ValueError(f"{path}: expected integer mosaic data")
-        return Frame(path, pixels, tags, black, float(white[0]))
+        # Validate every file's metadata before allocating full raw pixel arrays.
+        # A rejected bracket should not consume hundreds of MB just to fail.
+        pixels = None if metadata_only else p.asarray()
+        return Frame(path, pixels, tags, black, float(white[0]), shape)
 
 
 def validate(frames):
     if len(frames) != 3:
         raise ValueError("exactly three DNG files are required")
     ref = frames[0]
+    # White balance and DNG opcodes can legitimately vary from exposure to
+    # exposure. Raw mosaic values are merged before demosaicing; this core uses
+    # the darkest frame's AsShotNeutral for highlight blending and output, and
+    # does not apply or copy opcode lists. Keep the pixel/calibration metadata
+    # that must agree strict, but don't reject a bracket solely for render hints.
     keys = (271, 272, 274, 33421, 33422, 50708, 50710, 50711, 50829,
-            50719, 50720, 50721, 50722, 50723, 50724, 50727, 50728,
-            50778, 50779, 50964, 50965, 51009, 51022)
+            50719, 50720, 50721, 50722, 50723, 50724, 50727,
+            50778, 50779, 50964, 50965)
+    for f in frames:
+        if not (50721 in f.tags or 50722 in f.tags) or 50728 not in f.tags:
+            raise ValueError(f"{f.path.name}: DNG must have a color matrix and AsShotNeutral")
+        neutral = rational_array(f.tags[50728])
+        if len(neutral) != 3 or np.any(~np.isfinite(neutral)) or np.any(neutral <= 0):
+            raise ValueError(f"{f.path.name}: invalid AsShotNeutral white-balance metadata")
     for f in frames[1:]:
-        if f.pixels.shape != ref.pixels.shape or any(value(f.tags, k) != value(ref.tags, k) for k in keys):
-            raise ValueError(f"{f.path}: camera, CFA, geometry or correction opcodes differ from the other inputs")
+        if f.shape != ref.shape or any(value(f.tags, k) != value(ref.tags, k) for k in keys):
+            raise ValueError(
+                f"{f.path.name}: camera, CFA layout, image geometry, or color-calibration "
+                "metadata differs from the other inputs. Choose three exposures from "
+                "the same camera and bracket."
+            )
         if f.black.shape != ref.black.shape or not np.allclose(f.black, ref.black) or f.white != ref.white:
-            raise ValueError(f"{f.path}: black/white levels differ from the other inputs")
-    if not (50721 in ref.tags or 50722 in ref.tags) or 50728 not in ref.tags:
-        raise ValueError("DNG must have a color matrix and AsShotNeutral")
+            raise ValueError(
+                f"{f.path.name}: black or white sensor levels differ from the other inputs. "
+                "Choose three exposures from the same bracket."
+            )
 
 
 def subtract_black(f):
@@ -191,8 +216,15 @@ def run(paths, output, align=True, radius=3, bits=16, progress=None):
         raise ValueError("radius must be between 0 and 64")
     if Path(output).resolve() in {Path(p).resolve() for p in paths}:
         raise ValueError("output must not overwrite an input")
+    _report(progress, 'Checking bracket compatibility...')
+    metadata = [load(p, metadata_only=True) for p in paths]
+    validate(metadata)
+    if any(value(f.tags, 50728) != value(metadata[0].tags, 50728) for f in metadata[1:]):
+        _report(progress, 'Note: white balance varies between frames; the darkest exposure provides the shared output white balance.')
+    if any(51009 in f.tags or 51022 in f.tags for f in metadata):
+        _report(progress, 'Note: camera-specific DNG corrections are not applied or kept; output rendering may differ.')
+    _report(progress, 'Bracket compatible. Loading raw pixel data...')
     frames = [load(p) for p in paths]
-    validate(frames)
     frames.sort(key=lambda f: float(np.mean(f.pixels)), reverse=True)
     ref = frames[-1]
     top, left, bottom, right = value(ref.tags, 50829, (0, 0, *ref.pixels.shape))

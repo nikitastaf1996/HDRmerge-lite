@@ -38,7 +38,6 @@ def run(inputs, output, align=True, radius=3, bits=16, progress=None):
         else:
             print(message)
 
-    emit("Loading and validating exposures...")
     hm.run(paths, output, align=bool(align), radius=int(radius), bits=int(bits),
            progress=emit)
     return {"output": output}

@@ -34,7 +34,11 @@ single source of truth for the processing code.
 `python/` is a focused port of HDRMerge's three-exposure path (commit
 `2dbfd7d`), GPL-3.0-or-later. It requires three DNGs of the same scene with a
 single-channel 2×2 RGB Bayer CFA and integer raw samples, matching camera/CFA/
-geometry/black-white/color metadata, and a color matrix with AsShotNeutral.
+geometry/black-white/color-calibration metadata, and a color matrix with
+AsShotNeutral. The app checks metadata before loading full raw pixel arrays.
+Per-frame white balance and OpcodeList2/3 differences are allowed, but those
+camera-specific opcodes are not applied or copied to output and may affect the
+merged DNG's rendering; inspect the result in a raw developer.
 
 Run it directly:
 
