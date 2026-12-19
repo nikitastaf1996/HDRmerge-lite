@@ -29,7 +29,7 @@
             <include android:id="@+id/rowMedium" layout="@layout/exposure_row" />
             <include android:id="@+id/rowLong" layout="@layout/exposure_row" />
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingStart="4dp" android:paddingBottom="4dp"
-                android:text="Tap a card to choose or replace a DNG. Order does not matter."
+                android:text="Choose three DNGs from the same camera and bracket. Some camera-specific corrections may be omitted; check the merged DNG in a raw developer."
                 android:textSize="12sp" android:textColor="@color/text_secondary" />
         </LinearLayout>
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp"

@@ -6,7 +6,7 @@ import hdrmerge_python as hm
 import hdrmerge_core as core
 
 
-def write_input(path, pixels, *, pattern=b'\x00\x01\x01\x02', black=(64, 1)):
+def write_input(path, pixels, *, pattern=b'\x00\x01\x01\x02', black=(64, 1), neutral=(1, 1, 1, 1, 1, 1), opcode3=None):
     tags = [
         (50706, 'B', 4, (1, 4, 0, 0), False),
         (50707, 'B', 4, (1, 1, 0, 0), False),
@@ -19,9 +19,11 @@ def write_input(path, pixels, *, pattern=b'\x00\x01\x01\x02', black=(64, 1)):
         (50714, '2I', 1, black, False),
         (50717, 'I', 1, 1023, False),
         (50721, '2i', 9, (1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1), False),
-        (50728, '2I', 3, (1, 1, 1, 1, 1, 1), False),
+        (50728, '2I', 3, neutral, False),
         (50829, 'I', 4, (0, 0, *pixels.shape), False),
     ]
+    if opcode3 is not None:
+        tags.append((51022, 'B', len(opcode3), opcode3, False))
     tifffile.imwrite(path, pixels.astype('uint16'), photometric=32803,
                      metadata=None, extratags=tags)
 
@@ -121,6 +123,49 @@ def test_rejects_mismatched_cfa_and_input_overwrite(tmp_path):
         hm.run(paths, tmp_path/'out.dng', align=False)
     with pytest.raises(ValueError, match='overwrite'):
         hm.run(paths, paths[0], align=False)
+
+
+def test_per_frame_white_balance_and_opcode_differences_are_allowed(tmp_path):
+    pixels = scene() + 64
+    paths = [tmp_path / f'{i}.dng' for i in range(3)]
+    for path in paths:
+        write_input(path, pixels)
+
+    # Metadata checks must not materialize full image arrays.
+    metadata = [hm.load(path, metadata_only=True) for path in paths]
+    assert all(frame.pixels is None for frame in metadata)
+    assert all(frame.shape == pixels.shape for frame in metadata)
+    hm.validate(metadata)
+
+    # AsShotNeutral is render metadata: raw mosaic samples remain unbalanced.
+    # The merge uses the darkest frame's neutral consistently for blending/output.
+    write_input(paths[1], pixels, neutral=(2, 1, 1, 1, 1, 1))
+    # Opcode lists are not part of the CFA sample arrays and are omitted from
+    # output by design, so exposure-specific lists must not block the pixel merge.
+    write_input(paths[1], pixels, neutral=(2, 1, 1, 1, 1, 1), opcode3=b'gain-map-b')
+    write_input(paths[0], pixels, opcode3=b'gain-map-a')
+    write_input(paths[2], pixels, opcode3=b'gain-map-c')
+    metadata = [hm.load(path, metadata_only=True) for path in paths]
+    hm.validate(metadata)
+
+    # Exercise the full merge path, not just the metadata gate.
+    source = scene()
+    write_input(paths[0], source + 64, opcode3=b'gain-map-a')
+    write_input(paths[1], (source / 2).astype('uint16') + 64,
+                 neutral=(2, 1, 1, 1, 1, 1), opcode3=b'gain-map-b')
+    write_input(paths[2], (source / 4).astype('uint16') + 64,
+                 opcode3=b'gain-map-c')
+    progress = []
+    output = tmp_path / 'merged.dng'
+    hm.run(paths, output, align=False, radius=0, progress=progress.append)
+    assert any('camera-specific DNG corrections' in message for message in progress)
+    with tifffile.TiffFile(output) as result:
+        assert result.pages[0].dtype == np.dtype('float16')
+        assert 51022 not in result.pages[0].tags
+
+    write_input(paths[1], pixels, neutral=(0, 1, 1, 1, 1, 1))
+    with pytest.raises(ValueError, match='invalid AsShotNeutral'):
+        hm.validate([hm.load(path, metadata_only=True) for path in paths])
 
 
 def test_rejects_bad_exposure_overlap():
